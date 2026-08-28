@@ -590,8 +590,12 @@ class Mamba2(nn.Module):
             hidden_states = hidden_states.reshape(batch_size, seq_len, -1, self.head_dim).float()
             B = B.reshape(batch_size, seq_len, -1, self.ssm_state_size).float()
             C = C.reshape(batch_size, seq_len, -1, self.ssm_state_size).float()
-            B = B.repeat(1, 1, self.num_heads // self.n_groups, 1)
-            C = C.repeat(1, 1, self.num_heads // self.n_groups, 1)
+            # Each head reads the group it belongs to, i.e. head `h` uses group
+            # `h // (num_heads // n_groups)`. `repeat` tiles the groups instead, which
+            # only coincides at n_groups in {1, num_heads}; this matches the decode
+            # path below and the SSD kernels.
+            B = B.repeat_interleave(self.num_heads // self.n_groups, dim=2, output_size=self.num_heads)
+            C = C.repeat_interleave(self.num_heads // self.n_groups, dim=2, output_size=self.num_heads)
             pad_size = (self.chunk_size - seq_len % self.chunk_size) % self.chunk_size
 
             D = self._get_D(expand_to_head_dim=True)
