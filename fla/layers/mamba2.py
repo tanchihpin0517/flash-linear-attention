@@ -304,13 +304,28 @@ class Mamba2(nn.Module):
             )
 
             # 2. Convolution sequence transformation
-            hidden_states_B_C = self.causal_conv1d_update(
-                hidden_states_B_C.contiguous(),
-                conv_state,
-                self.conv1d.weight.squeeze(1),
-                self.conv1d.bias,
-                self.activation,
-            )
+            # NOTE: the two backends expose different signatures. `causal_conv1d`'s is
+            # `(x, conv_state, weight, bias, activation)` while fla's Triton kernel is
+            # `(x, cache, residual, weight, bias, activation)`, so pass by keyword there.
+            if self.backend == 'cuda':
+                hidden_states_B_C = self.causal_conv1d_update(
+                    hidden_states_B_C.contiguous(),
+                    conv_state,
+                    self.conv1d.weight.squeeze(1),
+                    self.conv1d.bias,
+                    self.activation,
+                )
+            else:
+                # Take the returned cache: `input_guard` may hand the kernel a
+                # contiguous copy, in which case the in-place update never reaches
+                # `conv_state` and the next decoding step would read a stale cache.
+                hidden_states_B_C, conv_state = self.causal_conv1d_update(
+                    x=hidden_states_B_C.contiguous(),
+                    cache=conv_state,
+                    weight=self.conv1d.weight.squeeze(1),
+                    bias=self.conv1d.bias,
+                    activation=self.activation,
+                )
 
             hidden_states, B, C = torch.split(
                 hidden_states_B_C,
@@ -404,21 +419,23 @@ class Mamba2(nn.Module):
                     hidden_states_B_C = self.act(
                         self.conv1d(hidden_states_B_C.transpose(1, 2))[..., :seq_len].transpose(1, 2),
                     )
-                else:
-                    _conv1d_output = self.causal_conv1d_fn(
+                elif self.backend == 'cuda':
+                    # `causal_conv1d` operates on [batch, channels, seq_len]
+                    hidden_states_B_C = self.causal_conv1d_fn(
                         x=hidden_states_B_C.transpose(1, 2).contiguous(),
                         weight=self.conv1d.weight.squeeze(1),
                         bias=self.conv1d.bias,
                         activation=self.activation,
+                    ).transpose(1, 2)
+                else:
+                    # fla's Triton conv operates on [batch, seq_len, channels]
+                    # and returns `(output, final_state)`
+                    hidden_states_B_C, _ = self.causal_conv1d_fn(
+                        x=hidden_states_B_C.contiguous(),
+                        weight=self.conv1d.weight.squeeze(1),
+                        bias=self.conv1d.bias,
+                        activation=self.activation,
                     )
-                    if self.backend == 'cuda':
-                        hidden_states_B_C = _conv1d_output
-                        hidden_states_B_C = hidden_states_B_C.transpose(1, 2)
-                    elif self.backend == 'triton':
-                        hidden_states_B_C, _ = _conv1d_output
-                        hidden_states_B_C = hidden_states_B_C.transpose(1, 2).contiguous()
-                    else:
-                        raise ValueError(f"Unsupported backend: {self.backend}")
 
                 hidden_states_B_C = (hidden_states_B_C * attention_mask[:, :, None]).to(hidden_states_B_C.dtype) \
                     if attention_mask is not None and attention_mask.shape[1] > 1 and attention_mask.shape[0] > 1 \
