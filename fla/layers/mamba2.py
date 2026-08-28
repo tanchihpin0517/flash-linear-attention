@@ -19,19 +19,24 @@ from transformers.utils import logging
 from fla.layers.utils import get_layer_cache, update_layer_cache
 from fla.modules.activations import ACT2FN
 from fla.modules.layernorm_gated import RMSNormGated
+from fla.ops.mamba2 import (
+    is_split_conv1d_scan_available,
+    mamba_chunk_scan_combined,
+    mamba_split_conv1d_scan_combined,
+    selective_state_update,
+)
 
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
     try:
-        from mamba_ssm.ops.triton.selective_state_update import selective_state_update
-        from mamba_ssm.ops.triton.ssd_combined import mamba_chunk_scan_combined, mamba_split_conv1d_scan_combined
-    except ImportError:
-        selective_state_update, mamba_chunk_scan_combined, mamba_split_conv1d_scan_combined = None, None, None
-    try:
         from causal_conv1d import causal_conv1d_fn, causal_conv1d_update
     except ImportError:
         causal_conv1d_update, causal_conv1d_fn = None, None
-    is_fast_path_available = selective_state_update is not None
+
+# The SSD kernels are vendored under `fla.ops.mamba2`, so the fast path is always
+# available. Kept as a module-level flag for backward compatibility (and because
+# `fla.layers.log_linear_mamba2` imports it).
+is_fast_path_available = True
 
 if TYPE_CHECKING:
     from fla.models.utils import Cache
@@ -234,13 +239,6 @@ class Mamba2(nn.Module):
 
         self.layer_idx = layer_idx
 
-        if not is_fast_path_available:
-            logger.warning_once(
-                "The fast path is not available because one of "
-                "`(selective_state_update)` is None. "
-                "Falling back to the naive implementation. "
-                "To install follow https://github.com/state-spaces/mamba/#installation",
-            )
         import os
         backend = os.environ.get('FLA_CONV_BACKEND', backend)
         assert backend in ['cuda', 'triton'], f"Unsupported backend: {backend}"
@@ -375,8 +373,11 @@ class Mamba2(nn.Module):
             A = -torch.exp(self.A_log.float())  # (num_heads) or (intermediate_size, state_size)
             dt_limit_kwargs = {} if self.dt_limit == (0.0, float("inf")) else {"dt_limit": self.dt_limit}
 
-            # 2-4. Fused kernel for conv1d, SSM, and the final projection
-            if self.training and not use_cache:
+            # 2-4. Optional fused kernel for conv1d, SSM and the final projection.
+            # It routes the depthwise conv through the `causal_conv1d` CUDA package,
+            # so it is only available when that optional package is installed;
+            # otherwise fall through to the unfused path below.
+            if self.training and not use_cache and is_split_conv1d_scan_available:
                 out = mamba_split_conv1d_scan_combined(
                     projected_states,
                     self.conv1d.weight.squeeze(1),
