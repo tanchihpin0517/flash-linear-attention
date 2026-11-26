@@ -46,6 +46,10 @@ requires = ["setuptools>=64", "wheel"]
 [tool.setuptools.dynamic]
 version = {attr = "fla.__version__"}
 
+# the vendored mamba-ssm kernels are Apache-2.0, so their license ships with them
+[tool.setuptools.package-data]
+"fla.ops.mamba2.third_party.mamba_ssm" = ["LICENSE", "README.md"]
+
 [tool.pytest.ini_options]
 log_cli = true
 log_cli_level = "INFO"
@@ -59,6 +63,8 @@ pythonpath = [
 [tool.ruff]
 target-version = "py310"
 line-length = 127
+# vendored verbatim by scripts/sync_mamba_ssm.py
+extend-exclude = ["fla/ops/mamba2/third_party"]
 
 
 [tool.autopep8]

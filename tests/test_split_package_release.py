@@ -118,6 +118,7 @@ def test_split_wheels_match_release_contract(tmp_path: Path) -> None:
     assert "fla/backends.py" in core_names
     expected_sources = {path.relative_to(ROOT).as_posix() for path in (ROOT / "fla/modules").rglob("*.py")}
     assert expected_sources <= core_names
+    assert "fla/ops/mamba2/third_party/mamba_ssm/LICENSE" in core_names
     assert "fla/utils/__init__.py" in core_names
     for module in ("env", "hardware", "decorators", "testing", "ascend_ub_manager"):
         assert f"fla/utils/{module}.py" in core_names
